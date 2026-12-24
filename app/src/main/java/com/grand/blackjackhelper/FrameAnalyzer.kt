@@ -85,8 +85,13 @@ object FrameAnalyzer {
         return total to (aces > 0)
     }
 
-    private fun norm(s: String): String =
-        s.lowercase().replace(Regex("\\s+"), " ").trim()
+    private fun norm(s: String): String {
+        val nfd = java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFD)
+        return nfd.lowercase()
+            .replace(Regex("\\p{Mn}+"), "")   // диакритика: KOHĻa -> kohla
+            .replace(Regex("\\s+"), " ")
+            .trim()
+    }
 
     private val CLS: Map<Char, Set<Char>> = buildMap {
         for (c in 'а'..'я') if (c != 'ё') put(c, setOf(c))
@@ -114,8 +119,13 @@ object FrameAnalyzer {
     }
 
     private val OCHKI = listOf("oukm", "oykm", "oumk", "oymk", "очк")
-    private val DIL = listOf("annep", "aunep", "amnep", "anepa", "awanepa", "awamepa", "dil", "дил")
-    private val KONCA = listOf("kona", "kohla", "kohua", "kohl", "konhu", "конц")
+    private val DIL = listOf(
+        "annep", "aunep", "amnep", "anepa", "awanepa", "awamepa",
+        "amnnepa", "awnnepa", "annepa", "dil", "дил"
+    )
+    private val KONCA = listOf(
+        "kona", "kohla", "kohua", "kohl", "konhu", "kohya", "koha", "конц"
+    )
     private val END_WORDS = listOf("bbimrpan", "blitp", "3abepu", "заверш", "eyë pa3", "eyё pa3")
     private val OUT_WORDS = listOf("mrpatb", "mrpaтb", "roulette", "roulett", "pyne", "slot ")
     private val STAV = listOf("ctabok", "ctabka", "ctab", "став")
@@ -305,7 +315,7 @@ object FrameAnalyzer {
         if (variantHit(allN0, OUT_WORDS)) {
             StrategyEngine.resetShoe()
             resetZones()
-            debug = "OUT | " + debug
+            debug = "OUT | " + rows.take(8).joinToString(" | ") { it.n.take(12) }
             return TableState(null, false, false, null, false, false, "", null,
                 "Вне стола — запусти блэкджек в Grand Mobile")
         }
@@ -360,7 +370,7 @@ object FrameAnalyzer {
         for (t in toks) {
             if (!isOchki(t.t)) continue
             val isDealer = isDil(t.t) || toks.any { o ->
-                o !== t && Math.abs(o.cy - t.cy) < 60 && o.cx >= t.cx - 10 &&
+                o !== t && Math.abs(o.cy - t.cy) < 80 && o.cx >= t.cx - 10 &&
                         Math.abs(o.cx - t.cx) < w / 4 && isDil(o.t)
             }
             anchors.add(Anchor(t.cx, t.box.bottom, isDealer, true, null))
@@ -485,8 +495,9 @@ object FrameAnalyzer {
                 val cut = minOf((zoneH * 0.55f).toInt(), (h * 0.13f).toInt())
                 val ranks = cardsInZone(toks, zoneTop, zoneTop + cut, dealerA0.cx, w / 5, w)
                 feedCards("d", ranks)
-                if (ranks.isEmpty() && zoneSeenAt["d"] == null) {
-                    for (c in deltaCards("d", dealerScore)) StrategyEngine.countCard(c, "zd$roundNum:$c")
+                val delta = deltaCards("d", dealerScore)
+                if (ranks.isEmpty()) {
+                    for (c in delta) StrategyEngine.countCard(c, "zd$roundNum:$c")
                 }
                 if (myTurn) {
                     dealerUp = dealerScore?.takeIf { it in 2..11 }
@@ -510,8 +521,9 @@ object FrameAnalyzer {
             val id = "s${s.a.cx / 250}"
             val ranks = cardsInZone(toks, zoneTop, zoneTop + cut, s.a.cx, w / 7, w)
             feedCards(id, ranks)
-            if (ranks.isEmpty() && zoneSeenAt[id] == null) {
-                for (c in deltaCards(id, sc)) StrategyEngine.countCard(c, "z$id:$roundNum:$c")
+            val delta = deltaCards(id, sc)
+            if (ranks.isEmpty()) {
+                for (c in delta) StrategyEngine.countCard(c, "z$id:$roundNum:$c")
             }
         }
 
