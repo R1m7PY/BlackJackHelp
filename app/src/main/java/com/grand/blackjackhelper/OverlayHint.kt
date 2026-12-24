@@ -178,6 +178,20 @@ class OverlayHint(private val context: Context) {
         }
         val ms = st.myScore
         val du = st.dealerUp
+        val partial = st.partialLabel
+        if (ms != null && du == null && partial != null) {
+            // дилер не читается: показываем решение, если оно не зависит от его карты
+            advice.setTextColor(
+                when {
+                    partial.startsWith("ВЗЯТЬ") -> Color.parseColor("#F0C33C")
+                    partial.startsWith("ХВАТИТЬ") -> Color.parseColor("#4FD1C5")
+                    else -> Color.parseColor("#8AA39A")
+                }
+            )
+            advice.text = partial
+            info.text = if (cardsLine.isEmpty()) st.detail else cardsLine + "\n" + st.detail
+            return
+        }
         if (ms == null || du == null) {
             advice.setTextColor(Color.parseColor("#8AA39A"))
             advice.text = "…"

@@ -60,6 +60,28 @@ object StrategyEngine {
             }
     }
 
+    /**
+     * Подсказка, когда открытая карта дилера не распознана.
+     * Возвращает решение только если оно не зависит от карты дилера:
+     * жёсткие ≤ 11 — брать, жёсткие ≥ 17 и мягкие ≥ 19 — хватить.
+     * 12–16 жёсткие и мягкая 18 без дилера определить нельзя.
+     */
+    fun decideNoDealer(total: Int, soft: Boolean, canDouble: Boolean): Decision? {
+        if (total > 21) return Decision(Action.STAND, "Перебор")
+        if (total == 21) return Decision(Action.BJ, "21 — остановись, жди выплаты")
+        return if (soft) {
+            when {
+                total >= 19 -> Decision(Action.STAND, "Мягкие $total (дилер не читается)")
+                total <= 17 -> Decision(Action.HIT, "Мягкие $total (дилер не читается)")
+                else -> null
+            }
+        } else when {
+            total >= 17 -> Decision(Action.STAND, "Жёсткие $total (дилер не читается)")
+            total <= 11 -> Decision(Action.HIT, "Жёсткие $total (дилер не читается)")
+            else -> null
+        }
+    }
+
     fun decide(myScore: Int, soft: Boolean, canDouble: Boolean, dealer: Int): Decision {
         if (myScore > 21) return Decision(Action.STAND, "Перебор")
         if (myScore == 21) return Decision(Action.BJ, "21 — остановись, жди выплаты")
