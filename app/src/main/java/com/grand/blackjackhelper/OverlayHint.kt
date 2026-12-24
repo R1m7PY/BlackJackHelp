@@ -127,9 +127,13 @@ class OverlayHint(private val context: Context) {
 
     fun rect(): Rect? {
         val r = root ?: return null
-        val p = params ?: return null
         if (r.width <= 0 || r.height <= 0) return null
-        return Rect(p.x, p.y, p.x + r.width, p.y + r.height)
+        // координаты берём у самой вьюхи с экрана — они всегда в системе
+        // координат дисплея, как и буфер захвата, при любом повороте
+        val loc = IntArray(2)
+        r.getLocationOnScreen(loc)
+        val m = 40 // запас на тень/скругления окна
+        return Rect(loc[0] - m, loc[1] - m, loc[0] + r.width + m, loc[1] + r.height + m)
     }
 
     fun update(st: FrameAnalyzer.TableState) {
