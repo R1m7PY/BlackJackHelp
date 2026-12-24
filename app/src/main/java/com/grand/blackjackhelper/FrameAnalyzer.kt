@@ -58,7 +58,7 @@ object FrameAnalyzer {
     )
 
     private val zonesRec = HashMap<String, HashMap<Int, Int>>()
-    private val zoneScore = HashMap<String, Int>()
+    private val zoneScore = HashMap<String, Int?>()
     private val zoneEmpty = HashMap<String, Int>()
     private val zoneMis = HashMap<String, Int>()
     private var roundNum = 0
