@@ -19,6 +19,7 @@ class OverlayHint(private val context: Context) {
     private var infoView: TextView? = null
     private var statsView: TextView? = null
     private var softView: TextView? = null
+    private var dbgView: TextView? = null
     private var params: WindowManager.LayoutParams? = null
     private var wm: WindowManager? = null
 
@@ -68,11 +69,20 @@ class OverlayHint(private val context: Context) {
                 }
                 render()
             }
+            val dbg = TextView(context).apply {
+                text = ""
+                setTextColor(Color.parseColor("#57756A"))
+                textSize = 10f
+                gravity = Gravity.CENTER
+                setPadding(0, 6, 0, 0)
+            }
+            dbgView = dbg
             adviceView = advice; infoView = info; statsView = stats; softView = soft
             addView(advice)
             addView(info)
             addView(stats)
             addView(soft)
+            addView(dbg)
         }
 
         val p = WindowManager.LayoutParams(
@@ -132,6 +142,7 @@ class OverlayHint(private val context: Context) {
         val info = infoView ?: return
         val stats = statsView ?: return
         stats.text = FrameAnalyzer.statusLine()
+        dbgView?.text = FrameAnalyzer.debug
 
         val st = last
         if (st == null) {

@@ -166,14 +166,7 @@ class ScreenCaptureService : Service() {
             val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
             val p: MediaProjection = mpm.getMediaProjection(resultCode, data)
             projection = p
-            // Android 14+ требует зарегистрировать callback ДО createVirtualDisplay,
-            // иначе: "Must register a callback before starting capture"
-            p.registerCallback(object : MediaProjection.Callback() {
-                override fun onStop() {
-                    try { stopSelf() } catch (_: Exception) {}
-                }
-            }, handler)
-            FrameAnalyzer.stage = "callback ок"
+            FrameAnalyzer.stage = "projection ок"
 
             val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
             val metrics = DisplayMetrics()
@@ -196,6 +189,12 @@ class ScreenCaptureService : Service() {
                 return
             }
             FrameAnalyzer.stage = "display ок"
+
+            p.registerCallback(object : MediaProjection.Callback() {
+                override fun onStop() {
+                    try { stopSelf() } catch (_: Exception) {}
+                }
+            }, handler)
 
             startPolling()
         } catch (e: Exception) {
