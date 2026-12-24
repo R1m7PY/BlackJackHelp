@@ -1,0 +1,114 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#0A2A21">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="20dp">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Блэкджек-помощник · Grand Mobile"
+            android:textColor="#F3D568"
+            android:textSize="20sp"
+            android:textStyle="bold"/>
+
+        <TextView
+            android:id="@+id/status"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="Остановлен"
+            android:textColor="#9DC3B0"
+            android:textSize="15sp"/>
+
+        <Button
+            android:id="@+id/btnOverlayPerm"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="20dp"
+            android:text="1. Разрешить оверлей поверх игр"/>
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:text="Нужно, чтобы подсказка показывалась поверх Grand Mobile."
+            android:textColor="#9DC3B0"
+            android:textSize="12sp"/>
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="20dp"
+            android:text="Баланс (фишек)"
+            android:textColor="#9DC3B0"
+            android:textSize="13sp"/>
+
+        <EditText
+            android:id="@+id/bank"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:hint="например 2800"
+            android:inputType="number"
+            android:textColor="#F5F1E6"/>
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:text="Колод в шузе"
+            android:textColor="#9DC3B0"
+            android:textSize="13sp"/>
+
+        <EditText
+            android:id="@+id/decks"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="6"
+            android:inputType="number"
+            android:textColor="#F5F1E6"/>
+
+        <Button
+            android:id="@+id/btnStart"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="24dp"
+            android:text="2. Запустить анализ экрана"/>
+
+        <Button
+            android:id="@+id/btnBattery"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="Если окно замирает: убрать энергосбережение"/>
+
+        <Button
+            android:id="@+id/btnStop"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="Остановить"/>
+
+        <Button
+            android:id="@+id/btnResetShoe"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="Новая колода (сброс счёта)"/>
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="24dp"
+            android:lineSpacingExtra="4dp"
+            android:text="Как пользоваться: запусти анализ, зайди в игру, дождись раздачи. Подсказка появится в плавающем окне. После «Ожидание ставок» счёт раунда сбрасывается автоматически.\n\nСтратегия: дилер останавливается на 17 (S17), удвоение на первых двух картах. Сплиты не учтены — их нет в игре."
+            android:textColor="#9DC3B0"
+            android:textSize="13sp"/>
+    </LinearLayout>
+</ScrollView>
