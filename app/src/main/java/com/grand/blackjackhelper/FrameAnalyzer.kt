@@ -207,6 +207,8 @@ object FrameAnalyzer {
             resetZones()
         }
 
+        val turnRow = rows.firstOrNull { it.n.contains("конца") && it.n.contains("хода") }
+
         // — дилер —
         val dealerScoreRow = rows.firstOrNull { it.n.contains("дил") && it.n.contains("очк") }
         val dealerNameRow = rows.firstOrNull {
