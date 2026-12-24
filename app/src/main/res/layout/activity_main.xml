@@ -102,6 +102,13 @@
             android:layout_marginTop="8dp"
             android:text="Новая колода (сброс счёта)"/>
 
+        <Button
+            android:id="@+id/btnDumpLog"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="Сохранить OCR-лог в Загрузки"/>
+
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

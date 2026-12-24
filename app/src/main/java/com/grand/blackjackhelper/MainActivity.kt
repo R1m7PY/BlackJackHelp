@@ -101,5 +101,43 @@ class MainActivity : AppCompatActivity() {
             StrategyEngine.resetShoe()
             Toast.makeText(this, "Счёт сброшен", Toast.LENGTH_SHORT).show()
         }
+
+        findViewById<Button>(R.id.btnDumpLog).setOnClickListener {
+            val data = synchronized(FrameAnalyzer.dumpLog) {
+                FrameAnalyzer.dumpLog.joinToString("\n")
+            }
+            if (data.isBlank()) {
+                Toast.makeText(this, "Лог пуст — сначала запусти анализ", Toast.LENGTH_LONG).show()
+                return@setOnClickListener
+            }
+            try {
+                if (Build.VERSION.SDK_INT >= 29) {
+                    val cv = android.content.ContentValues().apply {
+                        put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, "ocr_log.txt")
+                        put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "text/plain")
+                    }
+                    val uri = contentResolver.insert(
+                        android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv
+                    )
+                    if (uri == null) throw IllegalStateException("не удалось создать файл")
+                    contentResolver.openOutputStream(uri)?.use {
+                        it.write(data.toByteArray())
+                    }
+                } else {
+                    val dir = getExternalFilesDir(null)
+                    java.io.File(dir, "ocr_log.txt").writeText(data)
+                }
+                Toast.makeText(
+                    this,
+                    "Лог сохранён: файл ocr_log.txt в «Загрузках» (новые копии могут идти с номером: ocr_log (1).txt)",
+                    Toast.LENGTH_LONG
+                ).show()
+            } catch (e: Exception) {
+                Toast.makeText(
+                    this, "Не получилось: " + (e.message ?: e.javaClass.simpleName),
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
     }
 }

@@ -178,8 +178,12 @@ class ScreenCaptureService : Service() {
             val metrics = DisplayMetrics()
             @Suppress("DEPRECATION")
             wm.defaultDisplay.getRealMetrics(metrics)
-            val w = metrics.widthPixels
-            val h = metrics.heightPixels
+            // игра всегда в горизонтальной ориентации — создаём буфер в ландшафте,
+            // иначе кадр сжимается в портретный буфер и OCR почти не читает экран
+            var w = maxOf(metrics.widthPixels, metrics.heightPixels)
+            var h = minOf(metrics.widthPixels, metrics.heightPixels)
+            FrameAnalyzer.capW = w
+            FrameAnalyzer.capH = h
 
             reader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 4)
             FrameAnalyzer.stage = "reader ок"

@@ -9,10 +9,15 @@ import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * v5.2 Разбор кадра.
- * Строки собираются из элементов OCR (line-боксы ML Kit бывают пустыми),
- * счёт Hi-Lo считается только по картам в зонах слотов и дилера,
- * дубли и мусор из интерфейса отфильтровываются.
+ * v5.3 Разбор кадра.
+ * Ключевые отличия от v5.2:
+ * - OCR читает кириллицу «похожими» латинскими буквами (Свободно → cbo60ah0,
+ *   До конца хода → do kohla do kohua), поэтому совпадение фраз идёт по классам
+ *   символов (o/0=о, h=н, k=к/х, m=и, l=ц/л, d/u/n=д …).
+ * - Строки и «Очки» ищутся по токенам OCR, а не только по русским подстрокам.
+ * - Карты считаются только по верхним углам (нижние углы карт часто
+ *   перевёрнуты: 9 читается как 6).
+ * - Полный список элементов OCR копится в dumpLog (кнопка «Лог в Загрузки»).
  */
 object FrameAnalyzer {
 
@@ -27,7 +32,11 @@ object FrameAnalyzer {
     @Volatile var svcStart = ""
     @Volatile var intentState = ""
     @Volatile var stage = ""
+    @Volatile var capW = 0
+    @Volatile var capH = 0
     @Volatile var debug = ""
+
+    val dumpLog = ArrayList<String>()
 
     private val recognizer by lazy {
         TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
@@ -47,8 +56,8 @@ object FrameAnalyzer {
 
     private data class Tok(val t: String, val cx: Int, val cy: Int, val box: Rect)
     private data class Row(val text: String, val n: String, val cx: Int, val top: Int, val bottom: Int)
-    private data class Slot(
-        val score: Int?, val cx: Int, val rowTop: Int, val rowBottom: Int,
+    private data class Marker(
+        val tok: Tok, val score: Int?, val isDealer: Boolean, val numBottom: Int,
         val name: String?, val nameBottom: Int
     )
 
@@ -73,6 +82,36 @@ object FrameAnalyzer {
     private fun norm(s: String): String =
         s.lowercase().replace(Regex("\\s+"), " ").trim()
 
+    // ——— классы символов: что OCR выдаёт вместо кириллицы ———
+    private val CLS: Map<Char, String> = buildMap {
+        for (c in 'а'..'я') if (c != 'ё') put(c, "" + c)
+        put('ё', "е")
+        put('a', "а"); put('e', "е"); put('o', "о"); put('0', "о")
+        put('c', "сц"); put('y', "у"); put('x', "х"); put('k', "кх")
+        put('h', "н"); put('p', "р"); put('t', "т"); put('m', "им")
+        put('i', "и"); put('j', "и"); put('u', "ди"); put('d', "д")
+        put('n', "д"); put('g', "д"); put('l', "цл"); put('b', "вь")
+        put('v', "в"); put('3', "з"); put('6', "б"); put('4', "ч")
+        put('s', "с"); put('w', "ш"); put('r', "р"); put('f', "ф")
+        put('z', "з"); put('q', "к")
+    }
+
+    // вхождение фразы как подпоследовательности с учётом классов
+    private fun hasSub(text: String, phrase: String): Boolean {
+        var i = 0
+        for (c in text) {
+            if (i == phrase.length) return true
+            val set = CLS[c.lowercaseChar()] ?: continue
+            if (set.contains(phrase[i])) i++
+        }
+        return i == phrase.length
+    }
+
+    private fun lastNum(s: String): Int? {
+        val cleaned = s.replace(Regex("\\d{1,2}\\s*:\\s*\\d{2}"), " ")
+        return Regex("\\d{1,2}").findAll(cleaned).lastOrNull()?.value?.toIntOrNull()
+    }
+
     fun statusLine(): String {
         val b = StringBuilder()
         b.append("кадр: ").append(frames)
@@ -82,6 +121,7 @@ object FrameAnalyzer {
         b.append("\nопрос: ").append(polls)
             .append(" (пустых: ").append(pollEmpty).append(")")
         if (stage.isNotEmpty()) b.append(" · ").append(stage)
+        if (capW > 0) b.append(" · буфер ").append(capW).append("×").append(capH)
         if (svcStart.isNotEmpty()) {
             b.append("\nsvc: ").append(svcStart)
             if (intentState.isNotEmpty()) b.append(" · ").append(intentState)
@@ -155,11 +195,15 @@ object FrameAnalyzer {
         lastError = ""
 
         val toks = ArrayList<Tok>()
+        var nBlocks = 0
         for (b in text.textBlocks) {
+            nBlocks++
             for (l in b.lines) {
                 for (e in l.elements) {
                     val bb = e.boundingBox ?: continue
-                    toks.add(Tok(e.text.trim(), bb.centerX(), bb.centerY(), bb))
+                    val t = e.text.trim()
+                    if (t.isEmpty()) continue
+                    toks.add(Tok(t, bb.centerX(), bb.centerY(), bb))
                 }
             }
         }
@@ -195,111 +239,140 @@ object FrameAnalyzer {
             rows.add(Row(joined, norm(joined), g.map { it.cx }.average().toInt(), top, bottom))
             i = j
         }
-        debug = rows.take(4).joinToString(" | ") { it.n.take(22) }
 
-        // — ожидание ставок —
+        // — выгрузка для отладки (кнопка «Лог в Загрузки» в приложении) —
+        synchronized(dumpLog) {
+            dumpLog.add(
+                "=== кадр $frames · буфер ${w}x$h · блоков $nBlocks · элементов ${toks.size} ===\n" +
+                        rows.joinToString("\n") {
+                            "строка y${it.top}..${it.bottom} x${it.cx}: ${it.text}"
+                        } +
+                        "\nэлементы:\n" + toks.joinToString("\n") {
+                            "«${it.t}» @${it.cx},${it.cy} [${it.box.left},${it.box.top},${it.box.right},${it.box.bottom}]"
+                        }
+            )
+            while (dumpLog.size > 30) dumpLog.removeAt(0)
+        }
+        debug = rows.take(8).joinToString(" | ") { it.n.take(12) }
+
+        // — маркеры очков: токены, похожие на «Очки» —
+        val markers = ArrayList<Marker>()
+        for (t in toks) {
+            if (!hasSub(t.t, "очи")) continue
+            val isDealer = hasSub(t.t, "дил") || toks.any { o ->
+                o !== t && Math.abs(o.cy - t.cy) < band && o.cx >= t.cx &&
+                        Math.abs(o.cx - t.cx) < w / 4 && hasSub(o.t, "дил")
+            }
+            var score: Int? = null
+            var numBottom = t.box.bottom
+            val v = lastNum(t.t)
+            if (v != null && v in 0..21) { score = v }
+            if (score == null) {
+                val near = toks.filter { o ->
+                    o !== t && Regex("\\d{1,2}").matches(o.t) &&
+                            o.cy >= t.cy && o.cy < t.cy + (h * 0.08f).toInt() &&
+                            Math.abs(o.cx - t.cx) < w * 0.08f
+                }.minByOrNull { it.cy }
+                if (near != null) {
+                    val v2 = near.t.toIntOrNull()
+                    if (v2 != null && v2 <= 21) { score = v2; numBottom = near.box.bottom }
+                }
+            }
+            val nameTok = toks.filter { o ->
+                o !== t && o.box.bottom < t.box.top &&
+                        o.box.bottom > t.box.top - (h * 0.45f).toInt() &&
+                        Math.abs(o.cx - t.cx) < w / 3 &&
+                        o.t.length in 2..20 && !RANK_VALUES.containsKey(o.t) &&
+                        !hasSub(o.t, "очи") && !hasSub(o.t, "дил") && !hasSub(o.t, "сво6")
+            }.maxByOrNull { it.cy }
+            val nm = nameTok?.t?.filter { it.isLetterOrDigit() || it == '_' }
+            markers.add(Marker(t, score, isDealer, numBottom, nm, nameTok?.box?.bottom ?: 0))
+        }
+        val uniq = ArrayList<Marker>()
+        for (m in markers.sortedWith(compareBy({ it.tok.cy }, { it.tok.cx }))) {
+            if (uniq.any { u ->
+                    Math.abs(u.tok.cx - m.tok.cx) < w * 0.08f &&
+                            Math.abs(u.tok.cy - m.tok.cy) < band * 2
+                }) continue
+            uniq.add(m)
+        }
+
+        val dealerM = uniq.firstOrNull { it.isDealer }
+        val occupied = uniq.filter { !it.isDealer && it.score != null && it.score > 0 }
+
+        // — строка хода: «До конца хода <ник>» в любом начертании —
+        val turnRow = rows.firstOrNull {
+            it.n.contains("конца") || it.n.contains("хода") ||
+                    hasSub(it.text, "кона") || hasSub(it.text, "хода")
+        }
+        val isDealerTurn = turnRow != null &&
+                (turnRow.n.contains("дил") || hasSub(turnRow.text, "дил"))
+
+        val noRanksOnTable = toks.none {
+            RANK_VALUES.containsKey(it.t) && it.cy > h * 0.2f && it.cy < h * 0.85f
+        }
         val waiting = rows.any { r ->
             r.n.contains("ожидан") || r.n.contains("ставок") ||
                     (r.n.contains("начала") && r.n.contains("игр"))
-        }
+        } ||
+                rows.any { hasSub(it.text, "ставок") } ||
+                rows.any { hasSub(it.text, "начал") } ||
+                (turnRow == null && occupied.isEmpty() && dealerM?.score == null && noRanksOnTable)
+
         if (waiting) {
             StrategyEngine.newRound()
             resetZones()
         }
 
-        val turnRow = rows.firstOrNull { it.n.contains("конца") && it.n.contains("хода") }
-
-        // — дилер —
-        val dealerScoreRow = rows.firstOrNull { it.n.contains("дил") && it.n.contains("очк") }
-        val dealerNameRow = rows.firstOrNull {
-            it.n == "дилер" || (it.n.contains("дилер") && it.n.length <= 8)
-        }
-        var dealerScore: Int? = null
-        if (dealerScoreRow != null) {
-            val nums = Regex("\\d{1,2}").findAll(dealerScoreRow.n).toList()
-            val v = nums.lastOrNull()?.value?.toIntOrNull()
-            if (v != null && v in 2..21) dealerScore = v
-        }
-        if (dealerScore == null && dealerNameRow != null) {
-            val near = toks.filter { t ->
-                Regex("\\d{1,2}").matches(t.t) &&
-                        t.cy < dealerNameRow.top && t.cy > dealerNameRow.top - 250 &&
-                        Math.abs(t.cx - dealerNameRow.cx) < w / 4
-            }.maxByOrNull { it.cy }
-            val v = near?.t?.toIntOrNull()
-            if (v != null && v in 2..21) dealerScore = v
-        }
-        val dealerZoneTop = maxOf(
-            dealerNameRow?.bottom ?: 0,
-            dealerScoreRow?.bottom ?: 0
-        ) + 5
-        val dealerCx = dealerNameRow?.cx ?: dealerScoreRow?.cx ?: -1
-        var dealerZoneBottom = (h * 0.75f).toInt()
-        if (turnRow != null && turnRow.top > dealerZoneTop) {
-            dealerZoneBottom = minOf(dealerZoneBottom, turnRow.top - 5)
-        }
-        if (dealerCx > 0 && dealerZoneTop > 0 && dealerZoneBottom > dealerZoneTop) {
-            val cards = cardsInZone(toks, dealerZoneTop, dealerZoneBottom, dealerCx, w / 5, w)
-            feedZone("d", cards, dealerScore)
-        }
-
-        // — слоты игроков —
-        val slots = ArrayList<Slot>()
-        for (r in rows) {
-            if (!r.n.contains("очки") || r.n.contains("дил")) continue
-            val nums = Regex("\\d{1,2}").findAll(r.n).toList()
-            var score: Int? = nums.lastOrNull()?.value?.toIntOrNull()
-            if (score != null && score > 21) score = null
-            if (score == null) {
-                val near = toks.filter { t ->
-                    Regex("\\d{1,2}").matches(t.t) &&
-                            t.cy > r.bottom && t.cy < r.bottom + 200 &&
-                            Math.abs(t.cx - r.cx) < w / 4
-                }.minByOrNull { it.cy }
-                val v = near?.t?.toIntOrNull()
-                if (v != null && v <= 21) score = v
-            }
-            val nameTok = toks.filter { t ->
-                t.box.bottom < r.top && t.box.bottom > r.top - (h * 0.45f).toInt() &&
-                        Math.abs(t.cx - r.cx) < w / 3 &&
-                        t.t.length in 2..20 && !RANK_VALUES.containsKey(t.t) &&
-                        !t.t.contains("очки", true) && !t.t.contains("дил", true)
-            }.maxByOrNull { it.cy }
-            slots.add(Slot(score, r.cx, r.top, r.bottom, nameTok?.t, nameTok?.box?.bottom ?: 0))
-        }
-
-        // — зоны слотов: считаем карты —
-        for (s in slots) {
-            if (s.name?.lowercase()?.contains("свободно") == true) continue
-            if (s.score == null || s.score <= 0) continue
-            val zoneTop = s.nameBottom + 10
-            val zoneBottom = s.rowTop - 5
-            if (zoneBottom - zoneTop < (h * 0.05f)) continue
-            val cards = cardsInZone(toks, zoneTop, zoneBottom, s.cx, w / 7, w)
-            feedZone("s${s.cx / 100}", cards, s.score)
-        }
-
-        // — чей ход —
-        val isDealerTurn = turnRow != null &&
-                (turnRow.n.contains("дилера") || turnRow.n.contains("диллера"))
-        val turnName = if (turnRow == null) "" else
-            turnRow.n.substringAfter("хода", "")
-                .replace(Regex("\\d{1,2}:\\d{2}"), "").trim()
-
         val myTurn = when {
-            turnRow == null || isDealerTurn -> false
-            turnName.isNotEmpty() && slots.count { it.score != null && it.score > 0 } >= 2 ->
-                slots.any { it.name != null && it.name.lowercase().contains(turnName) }
-            else -> true
+            turnRow == null || isDealerTurn || occupied.isEmpty() -> false
+            occupied.size == 1 -> true
+            else -> occupied.any {
+                it.name != null && it.name.length >= 2 &&
+                        turnRow.text.contains(it.name, ignoreCase = true)
+            }
         }
 
-        val occupied = slots.filter { it.score != null && it.score > 0 }
         val mine = when {
-            myTurn && turnName.isNotEmpty() ->
-                slots.firstOrNull { it.name != null && it.name.lowercase().contains(turnName) }
-                    ?: occupied.firstOrNull()
+            myTurn && turnRow != null ->
+                occupied.firstOrNull {
+                    it.name != null && it.name.length >= 2 &&
+                            turnRow.text.contains(it.name, ignoreCase = true)
+                } ?: occupied.firstOrNull()
             occupied.size == 1 -> occupied[0]
             else -> null
+        }
+
+        // — зона дилера —
+        var dealerUp: Int? = null
+        if (!waiting && dealerM != null) {
+            val dScore = dealerM.score
+            val zoneTop = dealerM.numBottom + 5
+            var zoneBottom = (h * 0.75f).toInt()
+            if (turnRow != null && turnRow.top > zoneTop) {
+                zoneBottom = minOf(zoneBottom, turnRow.top - 5)
+            }
+            if (zoneBottom > zoneTop) {
+                val zoneH = zoneBottom - zoneTop
+                val cut = minOf((zoneH * 0.55f).toInt(), (h * 0.13f).toInt())
+                val cards = cardsInZone(toks, zoneTop, zoneTop + cut, dealerM.tok.cx, w / 5, w)
+                feedZone("d", cards, dScore)
+                if (myTurn) dealerUp = dScore?.takeIf { it in 2..11 }
+            }
+        }
+
+        // — зоны слотов —
+        for (m in uniq) {
+            if (waiting || m.isDealer) continue
+            if (m.score == null || m.score <= 0) continue
+            val zoneTop = if (m.nameBottom > 0) m.nameBottom + 10
+            else m.tok.box.top - (h * 0.20f).toInt()
+            val zoneBottom = m.tok.box.top - 5
+            if (zoneBottom - zoneTop < (h * 0.05f)) continue
+            val zoneH = zoneBottom - zoneTop
+            val cut = minOf((zoneH * 0.55f).toInt(), (h * 0.13f).toInt())
+            val cards = cardsInZone(toks, zoneTop, zoneTop + cut, m.tok.cx, w / 7, w)
+            feedZone("s${m.tok.cx / 100}", cards, m.score)
         }
 
         // — мои карты —
@@ -307,11 +380,14 @@ object FrameAnalyzer {
         var canDouble = true
         var myCardsLine = ""
         var myCardsSum: Int? = null
-        if (mine != null) {
-            val zoneTop = mine.nameBottom + 10
-            val zoneBottom = mine.rowTop - 5
+        if (!waiting && mine != null) {
+            val zoneTop = if (mine.nameBottom > 0) mine.nameBottom + 10
+            else mine.tok.box.top - (h * 0.20f).toInt()
+            val zoneBottom = mine.tok.box.top - 5
             if (zoneBottom > zoneTop) {
-                val cards = cardsInZone(toks, zoneTop, zoneBottom, mine.cx, w / 7, w)
+                val zoneH = zoneBottom - zoneTop
+                val cut = minOf((zoneH * 0.55f).toInt(), (h * 0.13f).toInt())
+                val cards = cardsInZone(toks, zoneTop, zoneTop + cut, mine.tok.cx, w / 7, w)
                 if (cards.isNotEmpty()) {
                     myCardsLine = cards.joinToString(" ") { if (it == 11) "A" else it.toString() }
                     val (sum, s2) = cardSum(cards)
@@ -321,13 +397,6 @@ object FrameAnalyzer {
                 }
             }
         }
-
-        val dealerUp: Int? = if (myTurn) {
-            when (dealerScore) {
-                null -> null
-                else -> if (dealerScore in 2..11) dealerScore else null
-            }
-        } else null
 
         val myScore = mine?.score
 
