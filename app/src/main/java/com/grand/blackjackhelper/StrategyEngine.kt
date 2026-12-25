@@ -5,10 +5,10 @@ package com.grand.blackjackhelper
  */
 object StrategyEngine {
 
-    var runningCount = 0
-    var seen = 0
-    var bank = 0f
-    var decks = 6
+    @Volatile var runningCount = 0
+    @Volatile var seen = 0
+    @Volatile var bank = 0f
+    @Volatile var decks = 6
 
     private val seenThisRound = HashSet<String>()
 
@@ -18,6 +18,13 @@ object StrategyEngine {
         else -> -1
     }
 
+    @Synchronized
+    fun configure(bank: Float, decks: Int) {
+        this.bank = bank
+        this.decks = decks
+    }
+
+    @Synchronized
     fun countCard(rank: Int, key: String): Boolean {
         if (!seenThisRound.add(key)) return false
         runningCount += hiLo(rank)
@@ -25,18 +32,22 @@ object StrategyEngine {
         return true
     }
 
+    @Synchronized
     fun newRound() { seenThisRound.clear() }
 
+    @Synchronized
     fun resetShoe() {
         runningCount = 0; seen = 0; seenThisRound.clear()
     }
 
+    @Synchronized
     fun trueCount(): Float {
         if (seen <= 0) return 0f
         val decksLeft = ((decks * 52 - seen) / 52f).coerceAtLeast(0.5f)
         return runningCount / decksLeft
     }
 
+    @Synchronized
     fun betSuggestion(): Int? {
         if (bank <= 0) return null
         var bet = (bank * 0.02f).toInt() / 50 * 50

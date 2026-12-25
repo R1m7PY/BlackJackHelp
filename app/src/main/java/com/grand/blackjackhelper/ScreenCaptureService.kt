@@ -25,6 +25,7 @@ import android.os.PowerManager
 import android.util.DisplayMetrics
 import android.view.WindowManager
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -34,11 +35,16 @@ import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * v5. Каждый этап запуска помечается в FrameAnalyzer.stage — в плавающем окне
+ * v1.8.3. Каждый этап запуска помечается в FrameAnalyzer.stage — в плавающем окне
  * видно, на какой ступени что-то сломалось. Токен согласия дублируется через
  * буфер ProjectionGate, чтобы не терялся при передаче интентом.
+ *
+ * Кадры анализируются строго по одному: пока предыдущий кадр в OCR, новые
+ * пропускаются. Это защищает общее состояние FrameAnalyzer/StrategyEngine
+ * от гонок и не даёт очереди OCR расти при медленном распознавании.
  */
 object ProjectionGate {
     @Volatile var code: Int = 0
@@ -72,6 +78,7 @@ class ScreenCaptureService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var startedAt = 0L
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val analysisBusy = AtomicBoolean(false)
 
     private val heartbeat = object : Runnable {
         override fun run() {
@@ -231,17 +238,35 @@ class ScreenCaptureService : Service() {
                             }
                             try { img.close() } catch (_: Exception) {}
                             if (bmp != null) {
-                                scope.launch {
-                                    try {
-                                        val ovr = overlay?.rect()
-                                        val st = FrameAnalyzer.analyze(bmp, ovr)
-                                        withContext(Dispatchers.Main) { overlay?.update(st) }
-                                    } catch (e: Exception) {
-                                        FrameAnalyzer.errors++
-                                        FrameAnalyzer.lastError =
-                                            "analyze: " + (e.message ?: e.javaClass.simpleName)
-                                    } finally {
-                                        bmp.recycle()
+                                if (!analysisBusy.compareAndSet(false, true)) {
+                                    // Предыдущий кадр ещё в OCR. Не запускаем второй
+                                    // анализ: FrameAnalyzer и StrategyEngine хранят
+                                    // общее состояние и не рассчитаны на параллельную работу.
+                                    bmp.recycle()
+                                } else {
+                                    scope.launch {
+                                        try {
+                                            // Виртуальный дисплей и View нельзя читать
+                                            // из фонового потока — берём прямоугольник
+                                            // оверлея на main-потоке.
+                                            val ovr = withContext(Dispatchers.Main) {
+                                                overlay?.rect()
+                                            }
+                                            val st = FrameAnalyzer.analyze(bmp, ovr)
+                                            withContext(Dispatchers.Main) { overlay?.update(st) }
+                                        } catch (e: CancellationException) {
+                                            throw e
+                                        } catch (e: Exception) {
+                                            FrameAnalyzer.errors++
+                                            FrameAnalyzer.lastError =
+                                                "analyze: " + (e.message ?: e.javaClass.simpleName)
+                                        } finally {
+                                            try {
+                                                bmp.recycle()
+                                            } finally {
+                                                analysisBusy.set(false)
+                                            }
+                                        }
                                     }
                                 }
                             }

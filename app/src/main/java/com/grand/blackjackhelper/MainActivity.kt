@@ -70,8 +70,9 @@ class MainActivity : AppCompatActivity() {
         }
 
         findViewById<Button>(R.id.btnStart).setOnClickListener {
-            StrategyEngine.bank = bankEdit.text.toString().toFloatOrNull() ?: 0f
-            StrategyEngine.decks = decksEdit.text.toString().toIntOrNull()?.coerceIn(1, 8) ?: 6
+            val bank = bankEdit.text.toString().toFloatOrNull() ?: 0f
+            val decks = decksEdit.text.toString().toIntOrNull()?.coerceIn(1, 8) ?: 6
+            StrategyEngine.configure(bank, decks)
             if (!Settings.canDrawOverlays(this)) {
                 Toast.makeText(this, "Сначала дай разрешение «Поверх других окон»", Toast.LENGTH_LONG).show()
                 startActivity(
@@ -98,7 +99,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         findViewById<Button>(R.id.btnResetShoe).setOnClickListener {
-            StrategyEngine.resetShoe()
+            FrameAnalyzer.resetShoeAndTracker()
             Toast.makeText(this, "Счёт сброшен", Toast.LENGTH_SHORT).show()
         }
 

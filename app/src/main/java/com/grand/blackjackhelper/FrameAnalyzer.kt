@@ -11,9 +11,10 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicLong
 
 /**
- * v5.5 Разбор кадра (по фактическому OCR-логу за столом).
+ * v1.8.3 Разбор кадра (по фактическому OCR-логу за столом).
  * - Метка «Очки» у нужного слота может не читаться — счёт ищется по цифровому
  *   токену под якорем (имя игрока или «Очки» соседней зоны).
  * - Строка хода сливается с «Очки» боковых слотов; «дил» сверяется только по
@@ -21,6 +22,10 @@ import kotlinx.coroutines.withTimeoutOrNull
  *   иначе A→д,N→и,L→л дают ложное «дил» в любой строке.
  * - Зум-OCR: зона дилера и зона моего слота вырезаются и увеличиваются ×3 —
  *   на полном кадре счёт дилера и ранги карт не читаются, в кропе читаются.
+ * - Счёт Hi-Lo ведётся только по распознанным рангам через [CardTracker].
+ *   Дельта очков больше не используется: она не различает добор и понижение
+ *   туза, пропускает карту при неизменной сумме и могла считать одну карту
+ *   дважды (сначала по дельте, потом по рангу).
  */
 object FrameAnalyzer {
 
@@ -71,11 +76,9 @@ object FrameAnalyzer {
         "10" to 10, "J" to 10, "Q" to 10, "K" to 10, "A" to 11
     )
 
-    private val zonesRec = HashMap<String, HashMap<Int, Int>>()
-    private val zoneLast = HashMap<String, Int?>()
-    private val zoneEmpty = HashMap<String, Int>()
-    private val zoneSeenAt = HashMap<String, Int>()
-    private var roundNum = 0
+    private val cardTracker = CardTracker()
+    private val countLock = Any()
+    private val resetEpoch = AtomicLong()
     private var cropMs = 0L
 
     fun cardSum(cards: List<Int>): Pair<Int, Boolean> {
@@ -170,30 +173,47 @@ object FrameAnalyzer {
         return b.toString()
     }
 
-    fun resetZones() {
-        zonesRec.clear()
-        zoneLast.clear()
-        zoneEmpty.clear()
-        zoneSeenAt.clear()
+    /**
+     * Сброс шуза по кнопке «Новая колода». Вызывается из UI, поэтому
+     * синхронизируется с анализатором: кадр, который уже обрабатывался,
+     * не сможет добавить карты после сброса (см. resetEpoch).
+     */
+    fun resetShoeAndTracker() {
+        synchronized(countLock) {
+            resetEpoch.incrementAndGet()
+            cardTracker.resetShoe()
+            StrategyEngine.resetShoe()
+        }
     }
 
-    private fun deltaCards(id: String, score: Int?): List<Int> {
-        val prev = zoneLast[id]
-        if (score == null) return emptyList()
-        if (prev == null) {
-            zoneLast[id] = score
-            return emptyList()
+    /** Новый раунд: карты прошлого раунда больше не должны попадать в счёт. */
+    private fun startRoundTracking(epoch: Long) {
+        synchronized(countLock) {
+            if (epoch != resetEpoch.get()) return
+            cardTracker.newRound()
+            StrategyEngine.newRound()
         }
-        val d = score - prev
-        zoneLast[id] = score
-        return when {
-            d == 0 -> emptyList()
-            d in 1..10 -> listOf(if (d == 1) 11 else d)
-            d == 11 -> listOf(11)
-            d in -8..-1 -> listOf(-d + 10)
-            else -> {
-                if (d < 0) { zonesRec[id]?.clear(); roundNum++ }
-                emptyList()
+    }
+
+    /** Выход в лобби/рулетку: счёт колоды начинается заново. */
+    private fun resetShoeTracking(epoch: Long) {
+        synchronized(countLock) {
+            if (epoch != resetEpoch.get()) return
+            cardTracker.resetShoe()
+            StrategyEngine.resetShoe()
+        }
+    }
+
+    /**
+     * Учитывает только реально распознанные ранги. Если кадр обрабатывался
+     * до нажатия «Новая колода», его результат после сброса игнорируется.
+     */
+    private fun countObserved(epoch: Long, zoneId: String, ranks: List<Int>) {
+        if (ranks.isEmpty()) return
+        synchronized(countLock) {
+            if (epoch != resetEpoch.get()) return
+            for (card in cardTracker.observe(zoneId, ranks)) {
+                StrategyEngine.countCard(card.rank, card.id)
             }
         }
     }
@@ -235,6 +255,7 @@ object FrameAnalyzer {
 
     suspend fun analyze(src: Bitmap, overlayRect: Rect?): TableState {
         frames++
+        val epoch = resetEpoch.get()
         val text = try {
             withTimeoutOrNull(4000) {
                 recognizer.process(InputImage.fromBitmap(src, 0)).await()
@@ -313,9 +334,7 @@ object FrameAnalyzer {
         // — вне стола (лобби/экран ставки) —
         val allN0 = rows.joinToString(" ") { it.n }
         if (variantHit(allN0, OUT_WORDS)) {
-            StrategyEngine.resetShoe()
-            resetZones()
-            zoneLast["d"] = 0
+            resetShoeTracking(epoch)
             debug = "OUT | " + rows.take(8).joinToString(" | ") { it.n.take(12) }
             return TableState(null, false, false, null, false, false, "", null,
                 "Вне стола — запусти блэкджек в Grand Mobile")
@@ -331,9 +350,7 @@ object FrameAnalyzer {
                 allN0.contains("okvaahve")
 
         if (waiting) {
-            StrategyEngine.newRound()
-            resetZones()
-            zoneLast["d"] = 0
+            startRoundTracking(epoch)
             debug = "WAIT | " + rows.take(8).joinToString(" | ") { it.n.take(12) }
             synchronized(dumpLog) {
                 dumpLog.add(
@@ -408,7 +425,19 @@ object FrameAnalyzer {
             dealerScore = sc0; dealerNumBottom = nb0
         }
 
-        // зум-OCR: дилер без счёта; слот-имя без счёта
+        // Ранги дилера в текущем кадре. Нужны и для решения, и для зум-OCR:
+        // если счёт прочитан, а ранги нет, зона всё равно увеличивается.
+        fun dealerRanksNow(): List<Int> {
+            val a = dealerA0 ?: return emptyList()
+            val zoneTop = a.topY - 10
+            if (zoneBottomY <= zoneTop) return emptyList()
+            val zoneH = zoneBottomY - zoneTop
+            val cut = minOf((zoneH * 0.55f).toInt(), (h * 0.13f).toInt())
+            val rankTop = maxOf(zoneTop, dealerNumBottom + 8)
+            return cardsInZone(toks, rankTop, zoneTop + cut, a.cx, w / 5, w)
+        }
+
+        // зум-OCR: дилер без счёта/рангов; слот-имя без счёта/рангов
         suspend fun zoomZones(dealerA: Anchor?, myA: Anchor?) {
             val jobs = ArrayList<suspend () -> List<Tok>>()
             if (dealerA != null) {
@@ -436,13 +465,23 @@ object FrameAnalyzer {
                     similarName(it.name, "maxito")
         }
         cropMs = 0
-        if (dealerA0 != null && dealerScore == null) {
+        if (dealerA0 != null && (dealerScore == null || dealerRanksNow().isEmpty())) {
             zoomZones(dealerA0, null)
             val (sc0, nb0) = scoreUnder(dealerA0)
             dealerScore = sc0; dealerNumBottom = nb0
         }
-        if (myNameAnchor != null && scoreUnder(myNameAnchor).first == null) {
-            zoomZones(null, myNameAnchor)
+        if (myNameAnchor != null) {
+            val (myScore0, myNumBottom0) = scoreUnder(myNameAnchor)
+            val myZoneTop = myNameAnchor.topY - 60
+            val myZoneBottom = myNumBottom0 + 5
+            val myRanks = if (myZoneBottom > myZoneTop) {
+                val zoneH = myZoneBottom - myZoneTop
+                val cut = minOf((zoneH * 0.55f).toInt(), (h * 0.13f).toInt())
+                cardsInZone(toks, myZoneTop, myZoneTop + cut, myNameAnchor.cx, w / 7, w)
+            } else emptyList()
+            if (myScore0 == null || myRanks.isEmpty()) {
+                zoomZones(null, myNameAnchor)
+            }
         }
         rows = buildRows(toks)
 
@@ -497,23 +536,13 @@ object FrameAnalyzer {
         // — зона дилера: счёт и ранги —
         var dealerUp: Int? = null
         if (dealerA0 != null) {
-            val zoneTop = dealerA0.topY - 10
-            if (zoneBottomY > zoneTop) {
-                val zoneH = zoneBottomY - zoneTop
-                val cut = minOf((zoneH * 0.55f).toInt(), (h * 0.13f).toInt())
-                val rankTop = maxOf(zoneTop, dealerNumBottom + 8)
-                val ranks = cardsInZone(toks, rankTop, zoneTop + cut, dealerA0.cx, w / 5, w)
-                feedCards("d", ranks)
-                val delta = deltaCards("d", dealerScore)
-                if (ranks.isEmpty()) {
-                    for (c in delta) StrategyEngine.countCard(c, "zd$roundNum:$c")
-                }
-                if (myTurn) {
-                    dealerUp = dealerScore?.takeIf { it in 2..11 }
-                    if (dealerUp == null && ranks.size == 1 && zoneSeenAt["d"] == null) {
-                        // открытая карта дилера — единственная видимая карта
-                        dealerUp = ranks[0].coerceAtMost(11)
-                    }
+            val ranks = dealerRanksNow()
+            countObserved(epoch, "d", ranks)
+            if (myTurn) {
+                dealerUp = dealerScore?.takeIf { it in 2..11 }
+                if (dealerUp == null && ranks.size == 1) {
+                    // открытая карта дилера — единственная видимая карта
+                    dealerUp = ranks[0].coerceAtMost(11)
                 }
             }
         }
@@ -521,19 +550,15 @@ object FrameAnalyzer {
         // — зоны слотов —
         for (s in slots) {
             val sc = s.score ?: continue
+            if (sc <= 0) continue
             val id = "s${s.a.cx / 250}"
-            if (sc <= 0) { deltaCards(id, 0); continue }
             val zoneTop = if (s.a.marker) s.a.topY - (h * 0.10f).toInt() else s.a.topY - 60
             val zoneBottom = s.numBottom + 5
             if (zoneBottom - zoneTop < (h * 0.05f)) continue
             val zoneH = zoneBottom - zoneTop
             val cut = minOf((zoneH * 0.55f).toInt(), (h * 0.13f).toInt())
             val ranks = cardsInZone(toks, zoneTop, zoneTop + cut, s.a.cx, w / 7, w)
-            feedCards(id, ranks)
-            val delta = deltaCards(id, sc)
-            if (ranks.isEmpty()) {
-                for (c in delta) StrategyEngine.countCard(c, "z$id:$roundNum:$c")
-            }
+            countObserved(epoch, id, ranks)
         }
 
         // — мои карты —
@@ -604,27 +629,5 @@ object FrameAnalyzer {
             lastCx = t.cx
         }
         return out
-    }
-
-    private fun feedCards(id: String, cards: List<Int>) {
-        if (cards.isNotEmpty()) {
-            zoneSeenAt[id] = frames
-            val rec = zonesRec.getOrPut(id) { HashMap() }
-            val cur = HashMap<Int, Int>()
-            for (r in cards) cur.merge(r, 1, Int::plus)
-            for ((r, c) in cur) {
-                val prev = rec[r] ?: 0
-                if (c > prev) {
-                    for (k in prev until c) {
-                        StrategyEngine.countCard(r, "z$id:rd$roundNum:$r:$k")
-                    }
-                    rec[r] = c
-                }
-            }
-            return
-        }
-        val e = (zoneEmpty[id] ?: 0) + 1
-        zoneEmpty[id] = e
-        if (e >= 6) { zonesRec[id]?.clear(); roundNum++ }
     }
 }

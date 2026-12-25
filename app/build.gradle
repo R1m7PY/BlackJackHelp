@@ -10,8 +10,8 @@ android {
         applicationId 'com.grand.blackjackhelper'
         minSdk 26
         targetSdk 34
-        versionCode 13
-        versionName '1.8.2'
+        versionCode 14
+        versionName '1.8.3'
     }
     buildTypes { release { minifyEnabled false } }
     compileOptions {
@@ -29,4 +29,6 @@ dependencies {
     implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1'
     implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.8.1'
     implementation 'com.google.mlkit:text-recognition:16.0.1'
+
+    testImplementation 'junit:junit:4.13.2'
 }
