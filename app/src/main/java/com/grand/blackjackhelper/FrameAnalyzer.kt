@@ -315,6 +315,7 @@ object FrameAnalyzer {
         if (variantHit(allN0, OUT_WORDS)) {
             StrategyEngine.resetShoe()
             resetZones()
+            zoneLast["d"] = 0
             debug = "OUT | " + rows.take(8).joinToString(" | ") { it.n.take(12) }
             return TableState(null, false, false, null, false, false, "", null,
                 "Вне стола — запусти блэкджек в Grand Mobile")
@@ -332,6 +333,7 @@ object FrameAnalyzer {
         if (waiting) {
             StrategyEngine.newRound()
             resetZones()
+            zoneLast["d"] = 0
             debug = "WAIT | " + rows.take(8).joinToString(" | ") { it.n.take(12) }
             synchronized(dumpLog) {
                 dumpLog.add(
@@ -400,7 +402,11 @@ object FrameAnalyzer {
         }
 
         var dealerScore: Int? = null
-        if (dealerA0 != null) dealerScore = scoreUnder(dealerA0).first
+        var dealerNumBottom = 0
+        if (dealerA0 != null) {
+            val (sc0, nb0) = scoreUnder(dealerA0)
+            dealerScore = sc0; dealerNumBottom = nb0
+        }
 
         // зум-OCR: дилер без счёта; слот-имя без счёта
         suspend fun zoomZones(dealerA: Anchor?, myA: Anchor?) {
@@ -429,9 +435,11 @@ object FrameAnalyzer {
             !it.isDealer && it.name != null && it.topY < zoneBottomY - 80 &&
                     similarName(it.name, "maxito")
         }
+        cropMs = 0
         if (dealerA0 != null && dealerScore == null) {
             zoomZones(dealerA0, null)
-            dealerScore = scoreUnder(dealerA0).first
+            val (sc0, nb0) = scoreUnder(dealerA0)
+            dealerScore = sc0; dealerNumBottom = nb0
         }
         if (myNameAnchor != null && scoreUnder(myNameAnchor).first == null) {
             zoomZones(null, myNameAnchor)
@@ -493,7 +501,8 @@ object FrameAnalyzer {
             if (zoneBottomY > zoneTop) {
                 val zoneH = zoneBottomY - zoneTop
                 val cut = minOf((zoneH * 0.55f).toInt(), (h * 0.13f).toInt())
-                val ranks = cardsInZone(toks, zoneTop, zoneTop + cut, dealerA0.cx, w / 5, w)
+                val rankTop = maxOf(zoneTop, dealerNumBottom + 8)
+                val ranks = cardsInZone(toks, rankTop, zoneTop + cut, dealerA0.cx, w / 5, w)
                 feedCards("d", ranks)
                 val delta = deltaCards("d", dealerScore)
                 if (ranks.isEmpty()) {
@@ -512,13 +521,13 @@ object FrameAnalyzer {
         // — зоны слотов —
         for (s in slots) {
             val sc = s.score ?: continue
-            if (sc <= 0) continue
+            val id = "s${s.a.cx / 250}"
+            if (sc <= 0) { deltaCards(id, 0); continue }
             val zoneTop = if (s.a.marker) s.a.topY - (h * 0.10f).toInt() else s.a.topY - 60
             val zoneBottom = s.numBottom + 5
             if (zoneBottom - zoneTop < (h * 0.05f)) continue
             val zoneH = zoneBottom - zoneTop
             val cut = minOf((zoneH * 0.55f).toInt(), (h * 0.13f).toInt())
-            val id = "s${s.a.cx / 250}"
             val ranks = cardsInZone(toks, zoneTop, zoneTop + cut, s.a.cx, w / 7, w)
             feedCards(id, ranks)
             val delta = deltaCards(id, sc)
